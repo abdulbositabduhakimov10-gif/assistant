@@ -1,7 +1,7 @@
 import { Markup } from "telegraf";
-import { getQuota, consumeImage, refundImage, paywallText, plansKeyboard } from "./billing.js";
+import { getAccess, leftOf, consume, refund, sendPaywall } from "./billing.js";
 import { askAI } from "./services/ai.js";
-import { getProvider } from "./services/settings.js";
+import { getProviderChoice } from "./services/settings.js";
 import { Quest } from "./models/Quest.js";
 import { config } from "./config.js";
 import { generateImage } from "./services/image.js";
@@ -54,11 +54,12 @@ function friendlyError(err) {
 }
 
 async function askMessages(ctx, messages, options = {}) {
-  const preferred = await getProvider(ctx.chat.id);
+  const { preferred, allowed } = await getProviderChoice(ctx.chat.id);
   const { text } = await askAI(messages, preferred, {
     system: options.system ?? FUN_SYSTEM,
     json: options.json,
     temperature: options.temperature ?? 1,
+    allowed,
   });
   return text;
 }
@@ -70,27 +71,42 @@ const ask = (ctx, prompt, options = {}) =>
 async function guarded(ctx, fn) {
   const chatId = ctx.chat.id;
   if (busy.has(chatId)) {
-    if (ctx.callbackQuery) await ctx.answerCbQuery("⏳ Biroz kuting...").catch(() => {});
+    if (ctx.callbackQuery) await ctx.answerCbQuery("⏳ Biroz kuting...").catch(() => { });
     else await ctx.reply("⏳ Oldingi so'rov bajarilmoqda, biroz kuting.");
     return;
   }
   busy.add(chatId);
-  if (ctx.callbackQuery) ctx.answerCbQuery().catch(() => {});
-  await ctx.sendChatAction("typing").catch(() => {});
-  const typing = setInterval(() => ctx.sendChatAction("typing").catch(() => {}), 4000);
+  if (ctx.callbackQuery) ctx.answerCbQuery().catch(() => { });
+  await ctx.sendChatAction("typing").catch(() => { });
+  const typing = setInterval(() => ctx.sendChatAction("typing").catch(() => { }), 4000);
   try {
     await fn();
   } catch (err) {
     console.error("Funksiya xatosi:", err?.message || err);
-    await ctx.reply(friendlyError(err)).catch(() => {});
+    await ctx.reply(friendlyError(err)).catch(() => { });
   } finally {
     clearInterval(typing);
     busy.delete(chatId);
   }
 }
+// Limitni yechadi; limit tugagan bo'lsa paywall ko'rsatadi.
+// fn xato bersa yoki false qaytarsa, yechilgan limit qaytariladi.
+async function withQuota(ctx, feature, fn) {
+  const chatId = ctx.chat.id;
+  if (!(await consume(chatId, feature))) {
+    await sendPaywall(ctx, await getAccess(chatId), feature);
+    return;
+  }
+  try {
+    if ((await fn()) === false) await refund(chatId, feature);
+  } catch (err) {
+    await refund(chatId, feature).catch(() => { });
+    throw err;
+  }
+}
 
 const removeKeyboard = (ctx) =>
-  ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+  ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => { });
 
 // ---------- 1. Hazil va mem ----------
 
@@ -98,7 +114,7 @@ async function sendJoke(ctx, topic) {
   const text = await ask(
     ctx,
     `${topic ? `Mavzu: ${topic}. ` : ""}Bitta qisqa, kulgili hazil (latifa) ayt. ` +
-      `Har safar yangi bo'lsin (tasodifiy raqam: ${rand()}).`
+    `Har safar yangi bo'lsin (tasodifiy raqam: ${rand()}).`
   );
   await ctx.reply(
     cut(text, 4000),
@@ -152,15 +168,15 @@ async function recommend(ctx, type, genre) {
   const isMusic = type === "m";
   const prompt = isMusic
     ? `"${genre}" janrida tinglash uchun 5 ta musiqa tavsiya qil. Har biri uchun: ` +
-      `Ijrochi — Nomi (yili, bilsang). Ostida bitta qisqa jumlada nega tinglash kerakligini yoz. `
+    `Ijrochi — Nomi (yili, bilsang). Ostida bitta qisqa jumlada nega tinglash kerakligini yoz. `
     : `"${genre}" janrida o'qish uchun 5 ta kitob tavsiya qil. Har biri uchun: ` +
-      `Muallif — Nomi (yili, bilsang). Ostida bitta qisqa jumlada nima haqida va nega o'qishga arzishini yoz. `;
+    `Muallif — Nomi (yili, bilsang). Ostida bitta qisqa jumlada nima haqida va nega o'qishga arzishini yoz. `;
   const text = await ask(
     ctx,
     prompt +
-      "Faqat haqiqatan mavjud, tanilgan asarlarni yoz; ishonching komil bo'lmasa yozma. " +
-      (isMusic ? "Qo'shiq matnlarini keltirma. " : "") +
-      `Tasodifiy raqam: ${rand()}.`,
+    "Faqat haqiqatan mavjud, tanilgan asarlarni yoz; ishonching komil bo'lmasa yozma. " +
+    (isMusic ? "Qo'shiq matnlarini keltirma. " : "") +
+    `Tasodifiy raqam: ${rand()}.`,
     { temperature: 0.8 }
   );
   await ctx.reply(cut(text, 4000));
@@ -198,9 +214,9 @@ async function sendQuiz(ctx, kind, topic) {
   const isLogic = kind === "zakovat";
   const prompt = isLogic
     ? `Qiziqarli mantiqiy savol (zakovat, topishmoq yoki mantiqiy masala) tuz${topic ? `, mavzu: ${topic}` : ""}. ` +
-      `Qiyinligi o'rtacha bo'lsin. Tasodifiy raqam: ${rand()} (oldingilardan farqli bo'lsin).`
+    `Qiyinligi o'rtacha bo'lsin. Tasodifiy raqam: ${rand()} (oldingilardan farqli bo'lsin).`
     : `${topic ? `"${topic}" mavzusida` : "Umumiy bilim bo'yicha"} qiziqarli viktorina savoli tuz. ` +
-      `Qiyinligi o'rtacha bo'lsin. Tasodifiy raqam: ${rand()} (oldingilardan farqli bo'lsin).`;
+    `Qiyinligi o'rtacha bo'lsin. Tasodifiy raqam: ${rand()} (oldingilardan farqli bo'lsin).`;
 
   let data;
   for (let attempt = 0; attempt < 2 && !data; attempt++) {
@@ -332,23 +348,16 @@ async function sendImage(ctx, description) {
     return;
   }
 
-  // Limitni rasm yaratishdan oldin yechamiz, xatolik bo'lsa qaytaramiz
-  if (!(await consumeImage(chatId))) {
-    await ctx.reply(paywallText(await getQuota(chatId)), plansKeyboard());
-    return;
-  }
-  try {
+  // Limit faqat rasm chiqishi aniq bo'lganda yechiladi
+  await withQuota(ctx, "image", async () => {
     await ctx.sendChatAction("upload_photo").catch(() => {});
     const buffer = await generateImage(enhanced);
-    const q = await getQuota(chatId);
+    const access = await getAccess(chatId);
     await ctx.replyWithPhoto(
       { source: buffer },
-      { caption: cut(`🎨 ${description}\n\n🎟 Bugun qoldi: ${q.left}/${q.limit}`, 900) }
+      { caption: cut(`🎨 ${description}\n\n🎟 Bugun qoldi: ${leftOf(access, "image")}/${access.tier.limits.image}`, 900) }
     );
-  } catch (err) {
-    await refundImage(chatId);
-    throw err;
-  }
+  });
 }
 // ---------- 6. Taqdimot (PowerPoint .pptx) ----------
 
@@ -361,7 +370,9 @@ const PRES_SYSTEM =
   "Taqdimot tili mavzu yozilgan tilda bo'lsin (odatda o'zbek, lotin yozuvi). " +
   "Aniq bilmagan raqam, sana va faktlarni to'qib chiqarmang.";
 
-async function sendPresentation(ctx, topic, count) {
+async function sendPresentation(ctx, topic, requested) {
+  const { tier } = await getAccess(ctx.chat.id);
+  const count = Math.min(requested, tier.maxSlides); // tarif bo'yicha slaydlar chegarasi
   const prompt =
     `Mavzu: "${topic}". Sarlavha slaydisidan tashqari aynan ${count} ta mazmunli slayd tuz ` +
     `(oxirgisi xulosa bo'lsin).`;
@@ -377,14 +388,14 @@ async function sendPresentation(ctx, topic, count) {
   }
   if (!deck) throw new Error("Taqdimot tayyorlab bo'lmadi");
 
-  await ctx.sendChatAction("upload_document").catch(() => {});
+  await ctx.sendChatAction("upload_document").catch(() => { });
   const buffer = await buildPresentation(deck);
   const filename =
     (topic.replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "taqdimot") + ".pptx";
 
   await ctx.replyWithDocument(
     { source: buffer, filename },
-    { caption: cut(`📊 ${deck.title}\n${deck.slides.length + 1} ta slayd. PowerPoint yoki Google Slides'da tahrirlashingiz mumkin.`, 900) }
+    { caption: cut(`📊 ${deck.title}\n${deck.slides.length + 1} ta slayd. PowerPoint yoki Google Slides'da tahrirlashingiz mumkin.` + (count < requested ? `\n(${tier.title} tarifida eng ko'pi ${tier.maxSlides} slayd)` : ""), 900) }
   );
 }
 
@@ -407,9 +418,9 @@ async function analyzeLink(ctx, { url, platform, hint }) {
   if (!info.title && !info.description) {
     await ctx.reply(
       `🔗 ${platform.label} havolasidan ochiq ma'lumot ololmadim (video yopiq bo'lishi yoki sayt ruxsat bermasligi mumkin).\n\n` +
-        "Agar nomini bilsangiz yoki qo'shiq so'zlaridan/sahnadan bir parcha eslasangiz, yozib yuboring, topishga yordam beraman."
+      "Agar nomini bilsangiz yoki qo'shiq so'zlaridan/sahnadan bir parcha eslasangiz, yozib yuboring, topishga yordam beraman."
     );
-    return;
+    return false; // ma'lumot yo'q: limit yechilmaydi
   }
 
   const prompt =
@@ -432,9 +443,9 @@ async function analyzeLink(ctx, { url, platform, hint }) {
   if (data.found !== true || !data.title) {
     await ctx.reply(
       "🤷 Bu havoladan qo'shiq yoki kino nomini aniq topa olmadim.\n\n" +
-        `Ko'ringan ma'lumot: ${cut(info.title || info.description, 200)}\n\n` +
-        "Eslatma: Instagram va TikTok'da videodagi musiqa nomi odatda ochiq ma'lumot sifatida berilmaydi. " +
-        "Ijrochi, qo'shiq so'zlaridan parcha yoki sahna tavsifini yozsangiz, topishga harakat qilaman."
+      `Ko'ringan ma'lumot: ${cut(info.title || info.description, 200)}\n\n` +
+      "Eslatma: Instagram va TikTok'da videodagi musiqa nomi odatda ochiq ma'lumot sifatida berilmaydi. " +
+      "Ijrochi, qo'shiq so'zlaridan parcha yoki sahna tavsifini yozsangiz, topishga harakat qilaman."
     );
     return;
   }
@@ -465,8 +476,8 @@ export function registerFeatures(bot) {
     if (!raw) {
       return ctx.reply(
         "📊 Taqdimot yaratish uchun mavzuni yozing, masalan:\n" +
-          "/prezentatsiya Quyosh tizimi\n" +
-          "/prezentatsiya Sun'iy intellekt 8   (oxiridagi raqam - slaydlar soni, 3 dan 10 gacha)"
+        "/prezentatsiya Quyosh tizimi\n" +
+        "/prezentatsiya Sun'iy intellekt 8   (oxiridagi raqam - slaydlar soni, 3 dan 10 gacha)"
       );
     }
     let topic = raw;
@@ -476,7 +487,7 @@ export function registerFeatures(bot) {
       topic = m[1];
       count = Math.min(10, Math.max(3, Number(m[2])));
     }
-    return guarded(ctx, () => sendPresentation(ctx, cut(topic, 200), count));
+    return guarded(ctx, () => withQuota(ctx, "presentation", () => sendPresentation(ctx, cut(topic, 200), count)));
   });
 
   // Havola yuborilsa (YouTube, Instagram, TikTok va h.k.) musiqa/kinoni aniqlaymiz
@@ -485,18 +496,17 @@ export function registerFeatures(bot) {
     if (text.startsWith("/")) return next();
     const found = findSupportedUrl(text);
     if (!found) return next();
-    return guarded(ctx, () => analyzeLink(ctx, found));
+    return guarded(ctx, () => withQuota(ctx, "link", () => analyzeLink(ctx, found)));
   });
 
   // Rasm yaratish
-    // Rasm yaratish
   bot.command(["rasm", "image"], async (ctx) => {
     const description = argsOf(ctx);
     if (!description) {
       return ctx.reply(
         "🎨 Rasm yaratish uchun tavsif yozing, masalan:\n" +
           "/rasm quyosh botayotgan paytda tog' ustida turgan oq ot\n\n" +
-          "Limit va obuna: /obuna"
+          "Limit va tariflar: /obuna"
       );
     }
     if (!config.imageEnabled) {
@@ -505,8 +515,8 @@ export function registerFeatures(bot) {
           "CLOUDFLARE_API_TOKEN ni kiriting (README da yo'riqnoma bor)."
       );
     }
-    const quota = await getQuota(ctx.chat.id);
-    if (quota.left <= 0) return ctx.reply(paywallText(quota), plansKeyboard());
+    const access = await getAccess(ctx.chat.id);
+    if (leftOf(access, "image") <= 0) return sendPaywall(ctx, access, "image");
 
     const wait = IMAGE_COOLDOWN_MS - (Date.now() - (lastImageAt.get(ctx.chat.id) || 0));
     if (wait > 0) {
@@ -526,30 +536,34 @@ export function registerFeatures(bot) {
     if (!text) {
       return ctx.reply(
         "🖼 Mem yaratish:\n" +
-          "• Rasm yuboring (xohlasangiz izoh yozing), men mem yozuvlarini yozib beraman.\n" +
-          "• Yoki matn bilan: /mem dushanba kuni ertalab"
+        "• Rasm yuboring (xohlasangiz izoh yozing), men mem yozuvlarini yozib beraman.\n" +
+        "• Yoki matn bilan: /mem dushanba kuni ertalab"
       );
     }
-    return guarded(ctx, async () => {
-      const out = await ask(ctx, memeTextPrompt(cut(text, 300)));
-      await ctx.reply(cut(out, 4000));
-    });
+    return guarded(ctx, () =>
+      withQuota(ctx, "meme", async () => {
+        const out = await ask(ctx, memeTextPrompt(cut(text, 300)));
+        await ctx.reply(cut(out, 4000));
+      })
+    );
   });
 
   // Mem (rasm asosida)
   bot.on("photo", (ctx) =>
-    guarded(ctx, async () => {
-      const photo = ctx.message.photo.at(-1);
-      const link = await ctx.telegram.getFileLink(photo.file_id);
-      const res = await fetch(link.href);
-      if (!res.ok) throw new Error("Rasmni yuklab bo'lmadi");
-      const data = Buffer.from(await res.arrayBuffer()).toString("base64");
-      const caption = cut(ctx.message.caption || "", 300);
-      const out = await ask(ctx, memeImagePrompt(caption), {
-        image: { mimeType: "image/jpeg", data },
-      });
-      await ctx.reply(cut(out, 4000));
-    })
+    guarded(ctx, () =>
+      withQuota(ctx, "meme", async () => {
+        const photo = ctx.message.photo.at(-1);
+        const link = await ctx.telegram.getFileLink(photo.file_id);
+        const res = await fetch(link.href);
+        if (!res.ok) throw new Error("Rasmni yuklab bo'lmadi");
+        const data = Buffer.from(await res.arrayBuffer()).toString("base64");
+        const caption = cut(ctx.message.caption || "", 300);
+        const out = await ask(ctx, memeImagePrompt(caption), {
+          image: { mimeType: "image/jpeg", data },
+        });
+        await ctx.reply(cut(out, 4000));
+      })
+    )
   );
 
   // Musiqa va kitob
@@ -575,15 +589,20 @@ export function registerFeatures(bot) {
   });
 
   // Viktorina va zakovat
-  bot.command("viktorina", (ctx) => guarded(ctx, () => sendQuiz(ctx, "viktorina", cut(argsOf(ctx), 60))));
-  bot.command("zakovat", (ctx) => guarded(ctx, () => sendQuiz(ctx, "zakovat", cut(argsOf(ctx), 60))));
-  bot.action(/^next:(viktorina|zakovat)$/, (ctx) =>
-    guarded(ctx, async () => {
-      await removeKeyboard(ctx);
-      await sendQuiz(ctx, ctx.match[1], "");
-    })
+  bot.command("viktorina", (ctx) =>
+    guarded(ctx, () => withQuota(ctx, "quiz", () => sendQuiz(ctx, "viktorina", cut(argsOf(ctx), 60))))
   );
-
+  bot.command("zakovat", (ctx) =>
+    guarded(ctx, () => withQuota(ctx, "quiz", () => sendQuiz(ctx, "zakovat", cut(argsOf(ctx), 60))))
+  );
+  bot.action(/^next:(viktorina|zakovat)$/, (ctx) =>
+    guarded(ctx, () =>
+      withQuota(ctx, "quiz", async () => {
+        await removeKeyboard(ctx);
+        await sendQuiz(ctx, ctx.match[1], "");
+      })
+    )
+  );
   // Kvest
   bot.command("kvest", (ctx) => {
     const theme = argsOf(ctx);
@@ -596,15 +615,17 @@ export function registerFeatures(bot) {
         Markup.inlineKeyboard(rows)
       );
     }
-    return guarded(ctx, () => startQuest(ctx, cut(theme, 60)));
+    return guarded(ctx, () => withQuota(ctx, "quest", () => startQuest(ctx, cut(theme, 60))));
   });
   bot.action(/^qs:(\w+)$/, (ctx) => {
     const theme = QUEST_THEMES[ctx.match[1]];
     if (!theme) return ctx.answerCbQuery();
-    return guarded(ctx, async () => {
-      await removeKeyboard(ctx);
-      await startQuest(ctx, theme);
-    });
+    return guarded(ctx, () =>
+      withQuota(ctx, "quest", async () => {
+        await removeKeyboard(ctx);
+        await startQuest(ctx, theme);
+      })
+    );
   });
   bot.action(/^q:(\d)$/, (ctx) =>
     guarded(ctx, async () => {

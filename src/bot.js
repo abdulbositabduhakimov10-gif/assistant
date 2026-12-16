@@ -1,9 +1,9 @@
 import { Telegraf, Markup } from "telegraf";
-import { registerBilling } from "./billing.js";
+import { registerBilling, consume, refund, sendPaywall } from "./billing.js";
 import { config, PROVIDER_LABELS } from "./config.js";
 import { askAI } from "./services/ai.js";
 import { saveMessage, getHistory, clearHistory } from "./services/history.js";
-import { getProvider, setProvider } from "./services/settings.js";
+import { getProviderChoice, setProvider } from "./services/settings.js";
 import { registerFeatures } from "./features.js";
 import { registerAdmin } from "./admin.js";
 
@@ -20,13 +20,10 @@ function splitMessage(text, size = 4000) {
   return parts;
 }
 
-function modelKeyboard(current) {
+function modelKeyboard(current, allowed) {
   return Markup.inlineKeyboard(
-    config.availableProviders.map((p) => [
-      Markup.button.callback(
-        (p === current ? "✅ " : "") + PROVIDER_LABELS[p],
-        `model:${p}`
-      ),
+    allowed.map((p) => [
+      Markup.button.callback((p === current ? "✅ " : "") + PROVIDER_LABELS[p], `model:${p}`),
     ])
   );
 }
@@ -66,24 +63,27 @@ bot.help((ctx) =>
 );
 
 bot.command("model", async (ctx) => {
-  const current = await getProvider(ctx.chat.id);
+  const { preferred, allowed } = await getProviderChoice(ctx.chat.id);
+  const locked =
+    config.availableProviders.length > allowed.length ? "\n\n🔒 Qolgan modellar yuqori tarifda: /obuna" : "";
   await ctx.reply(
-    `Hozirgi AI: ${PROVIDER_LABELS[current]}\nBoshqasini tanlash uchun bosing:`,
-    modelKeyboard(current)
+    `Hozirgi AI: ${PROVIDER_LABELS[preferred]}\nBoshqasini tanlash uchun bosing:${locked}`,
+    modelKeyboard(preferred, allowed)
   );
 });
 
 bot.action(/^model:(gemini|gemini2|openai)$/, async (ctx) => {
   const provider = ctx.match[1];
-  if (!config.availableProviders.includes(provider)) {
-    return ctx.answerCbQuery("Bu AI sozlanmagan (API key yo'q).", { show_alert: true });
+  const { allowed } = await getProviderChoice(ctx.chat.id);
+  if (!allowed.includes(provider)) {
+    return ctx.answerCbQuery("🔒 Bu model sizning tarifingizda yo'q. /obuna", { show_alert: true });
   }
   await setProvider(ctx.chat.id, provider);
   await ctx.answerCbQuery("Saqlandi ✅");
   await ctx
     .editMessageText(
       `Hozirgi AI: ${PROVIDER_LABELS[provider]}\nBoshqasini tanlash uchun bosing:`,
-      modelKeyboard(provider)
+      modelKeyboard(provider, allowed)
     )
     .catch(() => { });
 });
@@ -113,15 +113,22 @@ bot.on("text", async (ctx, next) => {
     4000
   );
 
+  let consumed = false;
   try {
-    const preferred = await getProvider(chatId);
-    const history = await getHistory(chatId, config.historyLimit);
+    const { preferred, allowed, access } = await getProviderChoice(chatId);
+    if (!(await consume(chatId, "chat"))) {
+      await sendPaywall(ctx, access, "chat");
+      return;
+    }
+    consumed = true;
+    const history = await getHistory(chatId, access.tier.historyLimit);;
 
     // Xabarlar javob muvaffaqiyatli kelgandan keyingina saqlanadi,
     // shunda xatolik bo'lsa tarixda javobsiz savol qolib ketmaydi.
     const { text: answer, provider } = await askAI(
       [...history, { role: "user", content: text }],
-      preferred
+      preferred,
+      { allowed }
     );
 
     await saveMessage({ chatId, username: ctx.from.username, role: "user", content: text });
@@ -138,6 +145,7 @@ bot.on("text", async (ctx, next) => {
       );
     }
   } catch (err) {
+    if (consumed) await refund(chatId, "chat").catch(() => { });
     console.error("Xatolik:", err?.message || err);
     const msg = String(err?.message || "");
     if (err?.status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {

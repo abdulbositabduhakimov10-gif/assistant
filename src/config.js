@@ -38,14 +38,30 @@ export const config = {
   historyLimit: Number(env.HISTORY_LIMIT) || 10,
   port: Number(env.PORT) || 3000,
     timezone: env.TIMEZONE || "Asia/Tashkent",
-  freeDailyImages: env.FREE_DAILY_IMAGES ? Number(env.FREE_DAILY_IMAGES) : 1,
   supportContact: env.SUPPORT_CONTACT,
-  // Narxlar Telegram Stars da. Xohlagancha o'zgartiring yoki qo'shing.
+    // Tariflar. limits: kuniga nechta marta ishlatish mumkin.
+  tiers: {
+    free: {
+      title: "Standart", models: ["gemini"], historyLimit: 6, maxSlides: 5,
+      limits: { chat: 30, image: 1, presentation: 1, link: 3, meme: 3, quiz: 5, quest: 1 },
+    },
+    pro: {
+      title: "Pro", models: ["gemini", "gemini2"], historyLimit: 12, maxSlides: 8,
+      limits: { chat: 150, image: 3, presentation: 3, link: 15, meme: 15, quiz: 30, quest: 3 },
+    },
+    premium: {
+      title: "Premium", models: ["gemini", "gemini2", "openai"], historyLimit: 20, maxSlides: 10,
+      limits: { chat: 300, image: 10, presentation: 10, link: 50, meme: 50, quiz: 100, quest: 10 },
+    },
+  },
+  // Sotib olinadigan paketlar (narx Telegram Stars da)
   plans: [
-    { id: "day", title: "Kunlik", stars: 3, days: 1, dailyImages: 3 },
-    { id: "week", title: "Haftalik", stars: 15, days: 7, dailyImages: 3 },
-    { id: "month", title: "Oylik", stars: 50, days: 30, dailyImages: 5 },
+    { id: "pro_day", tier: "pro", days: 1, stars: 3 },
+    { id: "pro_week", tier: "pro", days: 7, stars: 15 },
+    { id: "pro_month", tier: "pro", days: 30, stars: 50 },
+    { id: "premium_month", tier: "premium", days: 30, stars: 150 },
   ],
+  // Narxlar Telegram Stars da. Xohlagancha o'zgartiring yoki qo'shing.
     adminIds: (env.ADMIN_IDS || "")
     .split(",")
     .map((s) => Number(s.trim()))

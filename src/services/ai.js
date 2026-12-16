@@ -15,10 +15,9 @@ const providers = {
  * Qaytaradi: { text, provider }
  */
 export async function askAI(history, preferred, options = {}) {
-  const order = [
-    preferred,
-    ...config.availableProviders.filter((p) => p !== preferred),
-  ].filter((p) => config.availableProviders.includes(p));
+    // options.allowed: shu foydalanuvchi tarifida ruxsat etilgan modellar (zaxira ham shulardan tanlanadi)
+  const pool = options.allowed?.length ? options.allowed : config.availableProviders;
+  const order = [preferred, ...pool.filter((p) => p !== preferred)].filter((p) => pool.includes(p));
 
   let lastError;
   for (const name of order) {

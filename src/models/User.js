@@ -10,10 +10,13 @@ const userSchema = new mongoose.Schema(
     requestCount: { type: Number, default: 0 },
     banned: { type: Boolean, default: false },
     blocked: { type: Boolean, default: false }, // foydalanuvchi botni bloklagan
-    planId: String,
+    tier: String, // "pro" | "premium"
     planExpiresAt: Date,
-    dailyLimit: { type: Number, default: 0 }, // obuna bo'yicha kunlik rasm limiti
-    imageUsage: { date: String, count: { type: Number, default: 0 } },
+    usage: { // bugungi ishlatilgan limitlar
+      date: String,
+      chat: Number, image: Number, presentation: Number,
+      link: Number, meme: Number, quiz: Number, quest: Number,
+    },
   },
   { timestamps: true }
 );

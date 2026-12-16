@@ -3,97 +3,129 @@ import { config } from "./config.js";
 import { User } from "./models/User.js";
 import { Payment } from "./models/Payment.js";
 
+const RANK = { free: 0, pro: 1, premium: 2 };
+const LABELS = {
+  chat: "suhbat", image: "rasm", presentation: "taqdimot", link: "havola",
+  meme: "mem", quiz: "viktorina/zakovat", quest: "kvest",
+};
 const isAdmin = (ctx) => config.adminIds.includes(ctx.from?.id);
 const planOf = (id) => config.plans.find((p) => p.id === id);
 const dayKey = () => new Intl.DateTimeFormat("en-CA", { timeZone: config.timezone }).format(new Date()); // 2026-12-16
 const fmtDate = (d) =>
   new Intl.DateTimeFormat("ru-RU", { timeZone: config.timezone, dateStyle: "short", timeStyle: "short" }).format(new Date(d));
 
-// ---------- Kunlik rasm limiti ----------
+// ---------- Tarif va kunlik limitlar ----------
 
-export async function getQuota(chatId) {
-  const u = await User.findOne({ chatId }).lean();
-  const active = Boolean(u?.planExpiresAt && u.planExpiresAt > new Date());
-  const limit = active ? u.dailyLimit || 0 : config.freeDailyImages;
-  const used = u?.imageUsage?.date === dayKey() ? u.imageUsage.count || 0 : 0;
+export async function getAccess(chatId) {
+  const user = await User.findOne({ chatId }).lean();
+  const active = Boolean(user?.planExpiresAt && user.planExpiresAt > new Date() && config.tiers[user.tier]);
+  const tierId = active ? user.tier : "free";
   return {
-    active, limit, used,
-    left: Math.max(0, limit - used),
-    planId: active ? u.planId : null,
-    expiresAt: active ? u.planExpiresAt : null,
+    user, active, tierId,
+    tier: config.tiers[tierId],
+    expiresAt: active ? user.planExpiresAt : null,
+    usage: user?.usage?.date === dayKey() ? user.usage : {},
   };
 }
 
-// Limitni atomik yechadi: ikkita so'rov bir vaqtda kelsa ham limitdan oshib ketmaydi
-export async function consumeImage(chatId) {
-  const { limit } = await getQuota(chatId);
-  if (limit <= 0) return false;
+export const usedOf = (access, feature) => access.usage?.[feature] || 0;
+export const leftOf = (access, feature) => Math.max(0, access.tier.limits[feature] - usedOf(access, feature));
+
+// Limitni atomik yechadi (ikki so'rov bir vaqtda kelsa ham limitdan oshmaydi)
+export async function consume(chatId, feature) {
+  const access = await getAccess(chatId);
+  const limit = access.tier.limits[feature];
+  if (!(limit > 0)) return false;
   const today = dayKey();
+
+  // yangi kun: hisoblagichlarni tozalab, shu funksiyani 1 qilamiz
   let res = await User.updateOne(
-    { chatId, "imageUsage.date": { $ne: today } },
-    { $set: { imageUsage: { date: today, count: 1 } } }
+    { chatId, "usage.date": { $ne: today } },
+    { $set: { usage: { date: today, [feature]: 1 } } }
   );
   if (res.modifiedCount === 1) return true;
+
   res = await User.updateOne(
-    { chatId, "imageUsage.date": today, "imageUsage.count": { $lt: limit } },
-    { $inc: { "imageUsage.count": 1 } }
+    { chatId, "usage.date": today, [`usage.${feature}`]: { $not: { $gte: limit } } },
+    { $inc: { [`usage.${feature}`]: 1 } }
   );
   return res.modifiedCount === 1;
 }
 
-// Rasm yaratilmay qolsa, yechilgan limitni qaytaramiz
-export async function refundImage(chatId) {
+// Funksiya ishlamay qolsa, yechilgan limitni qaytaramiz
+export async function refund(chatId, feature) {
   await User.updateOne(
-    { chatId, "imageUsage.date": dayKey(), "imageUsage.count": { $gt: 0 } },
-    { $inc: { "imageUsage.count": -1 } }
+    { chatId, "usage.date": dayKey(), [`usage.${feature}`]: { $gt: 0 } },
+    { $inc: { [`usage.${feature}`]: -1 } }
   );
 }
 
 // ---------- Matnlar va tugmalar ----------
 
-export function statusText(q) {
-  if (q.active) {
-    const plan = planOf(q.planId);
-    return (
-      `✅ Obuna faol${plan ? `: ${plan.title}` : ""}\n` +
-      `📅 Tugash vaqti: ${fmtDate(q.expiresAt)}\n` +
-      `🎨 Bugun rasm: ${q.used}/${q.limit} ishlatildi`
-    );
-  }
-  return `Faol obunangiz yo'q.\n🎁 Bepul: kuniga ${config.freeDailyImages} ta rasm (bugun qoldi: ${q.left})`;
+export function statusText(access) {
+  const t = access.tier;
+  const head = access.active ? `${t.title} (${fmtDate(access.expiresAt)} gacha)` : `${t.title} (bepul)`;
+  const used = Object.keys(t.limits)
+    .map((f) => `${LABELS[f]} ${usedOf(access, f)}/${t.limits[f]}`)
+    .join(" · ");
+  return `👤 Tarifingiz: ${head}\n📊 Bugun ishlatildi: ${used}`;
 }
 
-export const paywallText = (q) =>
-  `🎨 Bugungi rasm limitingiz tugadi.\n\n${statusText(q)}\n\nKo'proq rasm yaratish uchun obuna oling 👇`;
+function tiersText() {
+  return Object.values(config.tiers)
+    .map((t) => {
+      const limits = Object.entries(t.limits).map(([f, v]) => `${LABELS[f]} ${v}`).join(", ");
+      const models = t.models.filter((m) => config.availableProviders.includes(m)).length;
+      return `▫️ ${t.title}: ${limits}\n   ${models} ta AI model, xotira ${t.historyLimit} xabar, taqdimot ${t.maxSlides} slaydgacha`;
+    })
+    .join("\n\n");
+}
 
-export const plansKeyboard = () =>
+// Joriy faol tarifdan past paketlar ko'rsatilmaydi
+export const plansKeyboard = (access) =>
   Markup.inlineKeyboard(
-    config.plans.map((p) => [
-      Markup.button.callback(`${p.title}: ${p.stars} ⭐ · ${p.days} kun · kuniga ${p.dailyImages} rasm`, `buy:${p.id}`),
-    ])
+    config.plans
+      .filter((p) => !access?.active || RANK[p.tier] >= RANK[access.tierId])
+      .map((p) => [
+        Markup.button.callback(`${config.tiers[p.tier].title} · ${p.days} kun · ${p.stars} ⭐`, `buy:${p.id}`),
+      ])
   );
+
+export async function sendPaywall(ctx, access, feature) {
+  const top = access.tierId === "premium";
+  await ctx.reply(
+    `🔒 Bugungi ${LABELS[feature]} limitingiz tugadi (${usedOf(access, feature)}/${access.tier.limits[feature]}, ${access.tier.title} tarif).` +
+      (top ? "\nErtaga yangilanadi." : "\n\nYuqori tarifda limit ko'proq 👇"),
+    top ? undefined : plansKeyboard(access)
+  );
+}
 
 // ---------- To'lov oqimi (Telegram Stars) ----------
 
 export function registerBilling(bot) {
   bot.command(["obuna", "subscribe", "premium"], async (ctx) => {
-    const q = await getQuota(ctx.chat.id);
-    await ctx.reply(`⭐ Obuna\n\n${statusText(q)}\n\nTarifni tanlang (to'lov Telegram Stars orqali):`, plansKeyboard());
+    const access = await getAccess(ctx.chat.id);
+    await ctx.reply(
+      `⭐ Obuna\n\n${statusText(access)}\n\n📦 Tariflar (limitlar kuniga):\n\n${tiersText()}\n\n` +
+        "Tarifni tanlang (to'lov Telegram Stars orqali):",
+      plansKeyboard(access)
+    );
   });
 
-  // 1) Tarif tanlandi -> hisob-faktura (invoice) yuboramiz
+  // 1) Paket tanlandi -> hisob-faktura (invoice) yuboramiz
   bot.action(/^buy:(\w+)$/, async (ctx) => {
     const plan = planOf(ctx.match[1]);
-    if (!plan) return ctx.answerCbQuery("Tarif topilmadi");
+    if (!plan) return ctx.answerCbQuery("Paket topilmadi");
     await ctx.answerCbQuery();
+    const tier = config.tiers[plan.tier];
     await ctx.telegram.callApi("sendInvoice", {
       chat_id: ctx.chat.id,
-      title: `${plan.title} obuna`,
-      description: `${plan.days} kun davomida kuniga ${plan.dailyImages} ta rasm yaratish`,
+      title: `${tier.title} tarif · ${plan.days} kun`,
+      description: `Kuniga: suhbat ${tier.limits.chat}, rasm ${tier.limits.image}, taqdimot ${tier.limits.presentation}, havola ${tier.limits.link}`,
       payload: `plan:${plan.id}:${ctx.from.id}`,
       provider_token: "", // Stars uchun bo'sh
       currency: "XTR",
-      prices: [{ label: `${plan.title} obuna`, amount: plan.stars }], // Stars sonida
+      prices: [{ label: `${tier.title} · ${plan.days} kun`, amount: plan.stars }], // Stars sonida
     });
   });
 
@@ -102,11 +134,19 @@ export function registerBilling(bot) {
     const q = ctx.preCheckoutQuery;
     const [, planId, uid] = String(q.invoice_payload).split(":");
     const plan = planOf(planId);
-    const ok = q.currency === "XTR" && plan && Number(uid) === q.from.id && q.total_amount === plan.stars;
-    await ctx.answerPreCheckoutQuery(Boolean(ok), ok ? undefined : "Tarif o'zgargan. /obuna ni qayta oching.");
+    let error;
+    if (!(q.currency === "XTR" && plan && Number(uid) === q.from.id && q.total_amount === plan.stars)) {
+      error = "Paket o'zgargan. /obuna ni qayta oching.";
+    } else {
+      const access = await getAccess(q.from.id);
+      if (access.active && RANK[access.tierId] > RANK[plan.tier]) {
+        error = `Sizda ${access.tier.title} tarifi faol, undan past tarifni sotib olish shart emas.`;
+      }
+    }
+    await ctx.answerPreCheckoutQuery(!error, error);
   });
 
-  // 3) To'lov muvaffaqiyatli -> obunani yoqamiz
+  // 3) To'lov muvaffaqiyatli -> tarifni yoqamiz
   bot.on("successful_payment", async (ctx) => {
     const p = ctx.message.successful_payment;
     const userId = ctx.from.id;
@@ -114,11 +154,11 @@ export function registerBilling(bot) {
     const plan = planOf(planId);
 
     if (!plan) {
-      // tarif o'chirilgan bo'lsa, pulni qaytaramiz
+      // paket o'chirilgan bo'lsa, pulni qaytaramiz
       await ctx.telegram
         .callApi("refundStarPayment", { user_id: userId, telegram_payment_charge_id: p.telegram_payment_charge_id })
         .catch((e) => console.error("Qaytarishda xato:", e.message));
-      return ctx.reply("Bu tarif endi mavjud emas, Stars qaytarildi.");
+      return ctx.reply("Bu paket endi mavjud emas, Stars qaytarildi.");
     }
 
     // Bir to'lov ikki marta hisoblanmasligi uchun: chargeId unique
@@ -131,18 +171,17 @@ export function registerBilling(bot) {
       throw e;
     }
 
-    const u = await User.findOne({ chatId: userId }).lean();
-    const stillActive = Boolean(u?.planExpiresAt && u.planExpiresAt > new Date());
-    const base = stillActive ? u.planExpiresAt : new Date();
+    // Shu tarif faol bo'lsa muddat ustiga qo'shiladi, yuqoriroq tarifga o'tilsa hozirdan boshlanadi
+    const access = await getAccess(userId);
+    const base = access.active && access.tierId === plan.tier ? access.expiresAt : new Date();
     const expiresAt = new Date(base.getTime() + plan.days * 86400 * 1000);
-    const dailyLimit = Math.max(plan.dailyImages, stillActive ? u.dailyLimit || 0 : 0);
 
-    await User.updateOne({ chatId: userId }, { $set: { planId: plan.id, planExpiresAt: expiresAt, dailyLimit } });
+    await User.updateOne({ chatId: userId }, { $set: { tier: plan.tier, planExpiresAt: expiresAt } });
     await Payment.updateOne({ chargeId: p.telegram_payment_charge_id }, { $set: { expiresAt } });
 
     await ctx.reply(
-      `🎉 To'lov qabul qilindi!\n${plan.title} obuna ${fmtDate(expiresAt)} gacha faol.\n` +
-        `Kuniga ${dailyLimit} ta rasm: /rasm tavsif`
+      `🎉 To'lov qabul qilindi!\n${config.tiers[plan.tier].title} tarif ${fmtDate(expiresAt)} gacha faol.\n` +
+        "Limitlaringiz: /obuna"
     );
   });
 
@@ -173,7 +212,7 @@ export function registerBilling(bot) {
     pay.refunded = true;
     await pay.save();
     await User.updateOne({ chatId: userId }, { $set: { planExpiresAt: new Date() } });
-    await ctx.reply(`✅ ${pay.stars} ⭐ qaytarildi va obuna bekor qilindi.`);
+    await ctx.reply(`✅ ${pay.stars} ⭐ qaytarildi va tarif bekor qilindi.`);
   });
 
   bot.command("daromad", async (ctx) => {
@@ -181,14 +220,15 @@ export function registerBilling(bot) {
     const week = new Date(Date.now() - 7 * 86400 * 1000);
     const sum = (match) =>
       Payment.aggregate([{ $match: { refunded: false, ...match } }, { $group: { _id: null, s: { $sum: "$stars" }, n: { $sum: 1 } } }]);
-    const [subs, all, last7] = await Promise.all([
-      User.countDocuments({ planExpiresAt: { $gt: new Date() } }),
+    const [pro, premium, all, last7] = await Promise.all([
+      User.countDocuments({ tier: "pro", planExpiresAt: { $gt: new Date() } }),
+      User.countDocuments({ tier: "premium", planExpiresAt: { $gt: new Date() } }),
       sum({}),
       sum({ createdAt: { $gte: week } }),
     ]);
     await ctx.reply(
       "💰 Daromad\n\n" +
-        `⭐ Faol obunachilar: ${subs}\n` +
+        `⭐ Faol Pro: ${pro} · Premium: ${premium}\n` +
         `7 kun: ${last7[0]?.s || 0} ⭐ (${last7[0]?.n || 0} ta to'lov)\n` +
         `Jami: ${all[0]?.s || 0} ⭐ (${all[0]?.n || 0} ta to'lov)`
     );
