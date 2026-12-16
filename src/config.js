@@ -37,6 +37,15 @@ export const config = {
   defaultProvider: availableProviders.includes(preferred) ? preferred : availableProviders[0],
   historyLimit: Number(env.HISTORY_LIMIT) || 10,
   port: Number(env.PORT) || 3000,
+    timezone: env.TIMEZONE || "Asia/Tashkent",
+  freeDailyImages: env.FREE_DAILY_IMAGES ? Number(env.FREE_DAILY_IMAGES) : 1,
+  supportContact: env.SUPPORT_CONTACT,
+  // Narxlar Telegram Stars da. Xohlagancha o'zgartiring yoki qo'shing.
+  plans: [
+    { id: "day", title: "Kunlik", stars: 3, days: 1, dailyImages: 3 },
+    { id: "week", title: "Haftalik", stars: 15, days: 7, dailyImages: 3 },
+    { id: "month", title: "Oylik", stars: 50, days: 30, dailyImages: 5 },
+  ],
     adminIds: (env.ADMIN_IDS || "")
     .split(",")
     .map((s) => Number(s.trim()))

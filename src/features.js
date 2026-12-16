@@ -1,4 +1,5 @@
 import { Markup } from "telegraf";
+import { getQuota, consumeImage, refundImage, paywallText, plansKeyboard } from "./billing.js";
 import { askAI } from "./services/ai.js";
 import { getProvider } from "./services/settings.js";
 import { Quest } from "./models/Quest.js";
@@ -316,6 +317,8 @@ const IMAGE_COOLDOWN_MS = 15_000;
 const lastImageAt = new Map();
 
 async function sendImage(ctx, description) {
+  const chatId = ctx.chat.id;
+
   // Foydalanuvchi tavsifi o'zbekcha bo'lishi mumkin, FLUX esa inglizcha promptda yaxshi ishlaydi
   const enhanced = (
     await askMessages(ctx, [{ role: "user", content: description }], {
@@ -329,11 +332,24 @@ async function sendImage(ctx, description) {
     return;
   }
 
-  await ctx.sendChatAction("upload_photo").catch(() => {});
-  const buffer = await generateImage(enhanced);
-  await ctx.replyWithPhoto({ source: buffer }, { caption: cut(`🎨 ${description}`, 900) });
+  // Limitni rasm yaratishdan oldin yechamiz, xatolik bo'lsa qaytaramiz
+  if (!(await consumeImage(chatId))) {
+    await ctx.reply(paywallText(await getQuota(chatId)), plansKeyboard());
+    return;
+  }
+  try {
+    await ctx.sendChatAction("upload_photo").catch(() => {});
+    const buffer = await generateImage(enhanced);
+    const q = await getQuota(chatId);
+    await ctx.replyWithPhoto(
+      { source: buffer },
+      { caption: cut(`🎨 ${description}\n\n🎟 Bugun qoldi: ${q.left}/${q.limit}`, 900) }
+    );
+  } catch (err) {
+    await refundImage(chatId);
+    throw err;
+  }
 }
-
 // ---------- 6. Taqdimot (PowerPoint .pptx) ----------
 
 const PRES_SYSTEM =
@@ -473,12 +489,14 @@ export function registerFeatures(bot) {
   });
 
   // Rasm yaratish
-  bot.command(["rasm", "image"], (ctx) => {
+    // Rasm yaratish
+  bot.command(["rasm", "image"], async (ctx) => {
     const description = argsOf(ctx);
     if (!description) {
       return ctx.reply(
         "🎨 Rasm yaratish uchun tavsif yozing, masalan:\n" +
-          "/rasm quyosh botayotgan paytda tog' ustida turgan oq ot"
+          "/rasm quyosh botayotgan paytda tog' ustida turgan oq ot\n\n" +
+          "Limit va obuna: /obuna"
       );
     }
     if (!config.imageEnabled) {
@@ -487,6 +505,9 @@ export function registerFeatures(bot) {
           "CLOUDFLARE_API_TOKEN ni kiriting (README da yo'riqnoma bor)."
       );
     }
+    const quota = await getQuota(ctx.chat.id);
+    if (quota.left <= 0) return ctx.reply(paywallText(quota), plansKeyboard());
+
     const wait = IMAGE_COOLDOWN_MS - (Date.now() - (lastImageAt.get(ctx.chat.id) || 0));
     if (wait > 0) {
       return ctx.reply(`⏳ Yangi rasm uchun ${Math.ceil(wait / 1000)} soniya kuting.`);

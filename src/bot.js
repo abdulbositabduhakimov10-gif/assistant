@@ -1,4 +1,5 @@
 import { Telegraf, Markup } from "telegraf";
+import { registerBilling } from "./billing.js";
 import { config, PROVIDER_LABELS } from "./config.js";
 import { askAI } from "./services/ai.js";
 import { saveMessage, getHistory, clearHistory } from "./services/history.js";
@@ -8,6 +9,7 @@ import { registerAdmin } from "./admin.js";
 
 export const bot = new Telegraf(config.botToken);
 registerAdmin(bot);
+registerBilling(bot);
 
 const busy = new Set(); // bir foydalanuvchi uchun bir vaqtda bitta so'rov
 
@@ -32,33 +34,34 @@ function modelKeyboard(current) {
 bot.start((ctx) =>
   ctx.reply(
     `Salom, ${ctx.from.first_name}! 👋\n\n` +
-      "Men AI chat botman. Menga istalgan savolingizni yozing, javob beraman.\n" +
-      "Hazil, mem, musiqa/kitob tavsiyasi va o'yinlar ham bor, /help ni bosing."+
-      "ℹ️ Suhbat tarixi saqlanadi va administrator uni ko'rishi mumkin. Tozalash: /clear\n" 
+    "Men AI chat botman. Menga istalgan savolingizni yozing, javob beraman.\n" +
+    "Hazil, mem, musiqa/kitob tavsiyasi va o'yinlar ham bor, /help ni bosing." +
+    "ℹ️ Suhbat tarixi saqlanadi va administrator uni ko'rishi mumkin. Tozalash: /clear\n"
   )
 );
 
 bot.help((ctx) =>
   ctx.reply(
     "💬 Savol yozing - AI javob beradi (suhbat tarixi saqlanadi).\n\n" +
-      "😂 Hazil va mem:\n" +
-      "/hazil [mavzu] - latifa\n" +
-      "Rasm yuboring - mem yozuvlari yozib beraman\n" +
-      "/mem <matn> - matn asosida mem g'oyasi\n" +
-      "/rasm <tavsif> - rasm yaratish\n\n" +
-      "📊 Taqdimot:\n" +
-      "/prezentatsiya <mavzu> [slaydlar soni] - .pptx fayl\n\n" +
-      "🔗 Havola: YouTube/Instagram/TikTok/Spotify havolasini yuboring - musiqa yoki kinoni aniqlashga harakat qilaman\n\n" +
-      "🎵 Tavsiya:\n" +
-      "/musiqa [janr] - musiqa\n" +
-      "/kitob [janr] - kitob\n\n" +
-      "🧠 O'yinlar:\n" +
-      "/viktorina [mavzu] - viktorina\n" +
-      "/zakovat - mantiqiy savol\n" +
-      "/kvest - matnli sarguzasht\n\n" +
-      "⚙️ Sozlamalar:\n" +
-      "/model - AI modelini tanlash\n" +
-      "/clear - suhbat tarixini tozalash"
+    "😂 Hazil va mem:\n" +
+    "/hazil [mavzu] - latifa\n" +
+    "Rasm yuboring - mem yozuvlari yozib beraman\n" +
+    "/mem <matn> - matn asosida mem g'oyasi\n" +
+    "/rasm <tavsif> - rasm yaratish\n\n" +
+    "/obuna - obuna va kunlik rasm limiti\n" +
+    "📊 Taqdimot:\n" +
+    "/prezentatsiya <mavzu> [slaydlar soni] - .pptx fayl\n\n" +
+    "🔗 Havola: YouTube/Instagram/TikTok/Spotify havolasini yuboring - musiqa yoki kinoni aniqlashga harakat qilaman\n\n" +
+    "🎵 Tavsiya:\n" +
+    "/musiqa [janr] - musiqa\n" +
+    "/kitob [janr] - kitob\n\n" +
+    "🧠 O'yinlar:\n" +
+    "/viktorina [mavzu] - viktorina\n" +
+    "/zakovat - mantiqiy savol\n" +
+    "/kvest - matnli sarguzasht\n\n" +
+    "⚙️ Sozlamalar:\n" +
+    "/model - AI modelini tanlash\n" +
+    "/clear - suhbat tarixini tozalash"
   )
 );
 
@@ -82,7 +85,7 @@ bot.action(/^model:(gemini|gemini2|openai)$/, async (ctx) => {
       `Hozirgi AI: ${PROVIDER_LABELS[provider]}\nBoshqasini tanlash uchun bosing:`,
       modelKeyboard(provider)
     )
-    .catch(() => {});
+    .catch(() => { });
 });
 
 bot.command("clear", async (ctx) => {
@@ -104,9 +107,9 @@ bot.on("text", async (ctx, next) => {
   }
   busy.add(chatId);
 
-  await ctx.sendChatAction("typing").catch(() => {});
+  await ctx.sendChatAction("typing").catch(() => { });
   const typing = setInterval(
-    () => ctx.sendChatAction("typing").catch(() => {}),
+    () => ctx.sendChatAction("typing").catch(() => { }),
     4000
   );
 
