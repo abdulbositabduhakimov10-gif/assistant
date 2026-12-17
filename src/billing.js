@@ -215,6 +215,48 @@ export function registerBilling(bot) {
     await ctx.reply(`✅ ${pay.stars} ⭐ qaytarildi va tarif bekor qilindi.`);
   });
 
+    // Admin: tarifni qo'lda berish (sovg'a yoki sinov uchun). To'lov hisobiga kirmaydi.
+  bot.command("give", async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    const [, idArg, tierArg, daysArg] = ctx.message.text.trim().split(/\s+/);
+    const userId = Number(idArg);
+    const days = Number(daysArg);
+    const tierId = (tierArg || "").toLowerCase();
+    if (
+      !Number.isInteger(userId) || userId <= 0 ||
+      !config.tiers[tierId] || tierId === "free" ||
+      !Number.isInteger(days) || days < 1 || days > 365
+    ) {
+      return ctx.reply("Foydalanish: /give 123456789 pro 30\n(tarif: pro yoki premium, kun: 1-365)");
+    }
+
+    const access = await getAccess(userId);
+    if (!access.user) return ctx.reply("Bunday foydalanuvchi topilmadi (u botga hali yozmagan).");
+    if (access.active && RANK[access.tierId] > RANK[tierId]) {
+      return ctx.reply(`Unda ${access.tier.title} tarifi faol. Avval /revoke ${userId} qiling.`);
+    }
+
+    // Shu tarif faol bo'lsa muddat ustiga qo'shiladi
+    const base = access.active && access.tierId === tierId ? access.expiresAt : new Date();
+    const expiresAt = new Date(base.getTime() + days * 86400 * 1000);
+    await User.updateOne({ chatId: userId }, { $set: { tier: tierId, planExpiresAt: expiresAt } });
+
+    const title = config.tiers[tierId].title;
+    await ctx.reply(`✅ ${userId} ga ${title} tarif berildi: ${fmtDate(expiresAt)} gacha.`);
+    await ctx.telegram
+      .sendMessage(userId, `🎁 Sizga ${title} tarif sovg'a qilindi! ${fmtDate(expiresAt)} gacha faol.\nLimitlaringiz: /obuna`)
+      .catch(() => {});
+  });
+
+  // Admin: tarifni bekor qilish (foydalanuvchi Standart tarifga qaytadi)
+  bot.command("revoke", async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    const userId = Number((ctx.message.text.split(/\s+/)[1] || "").trim());
+    if (!Number.isInteger(userId) || userId <= 0) return ctx.reply("Foydalanish: /revoke 123456789");
+    const res = await User.updateOne({ chatId: userId }, { $set: { planExpiresAt: new Date() } });
+    await ctx.reply(res.matchedCount ? `✅ ${userId} tarifi bekor qilindi (Standart).` : "Foydalanuvchi topilmadi.");
+  });
+
   bot.command("daromad", async (ctx) => {
     if (!isAdmin(ctx)) return;
     const week = new Date(Date.now() - 7 * 86400 * 1000);
